@@ -23,7 +23,7 @@ asn1_octet_string_to_bytes(const ASN1_OCTET_STRING* octets)
     return std::nullopt;
   }
   const auto* ptr = ASN1_STRING_get0_data(octets);
-  const auto len = ASN1_STRING_length(octets);
+  const auto len = asn1_string_length(octets);
   // NOLINTNEXTLINE (cppcoreguidelines-pro-bounds-pointer-arithmetic)
   return std::vector<uint8_t>(ptr, ptr + len);
 }
@@ -32,7 +32,7 @@ static std::string
 asn1_string_to_std_string(const ASN1_STRING* asn1_string)
 {
   const auto* data = ASN1_STRING_get0_data(asn1_string);
-  const auto data_size = static_cast<size_t>(ASN1_STRING_length(asn1_string));
+  const auto data_size = asn1_string_length(asn1_string);
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
   auto str = std::string(reinterpret_cast<const char*>(data));
   if (str.size() != data_size) {
