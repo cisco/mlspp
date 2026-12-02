@@ -4,10 +4,10 @@
 
 #include "common.h"
 #include "openssl_common.h"
-#include <cassert>
 #include <hpke/digest.h>
 #include <hpke/random.h>
 #include <namespace.h>
+#include <string>
 
 #if defined(WITH_OPENSSL3)
 #include <openssl/core_names.h>
@@ -98,6 +98,22 @@ MLKEM::get<KEM::ID::MLKEM1024>()
 {
   static const auto instance = make_mlkem(KEM::ID::MLKEM1024);
   return instance;
+}
+
+// Every buffer handed to a backend is read for a fixed number of bytes, and
+// the liboqs backend in particular is never told how long the buffer is, so
+// an input shorter than the parameter set requires is read past its end.
+// Check each input against the parameter set before any call reaches a
+// backend, and reject a malformed one with an error rather than let it
+// through. Shared by both backends and by the public entry points.
+static void
+ensure_size(size_t actual, size_t expected, const char* what)
+{
+  if (actual != expected) {
+    throw std::runtime_error("ML-KEM: malformed " + std::string(what) +
+                             " (expected " + std::to_string(expected) +
+                             " bytes, got " + std::to_string(actual) + ")");
+  }
 }
 
 #if defined(WITH_OPENSSL3)
@@ -284,6 +300,12 @@ get_oqs_kem(KEM::ID kem_id)
     default:
       throw std::runtime_error("unreachable");
   }
+  // OQS_KEM_new returns null when the algorithm is disabled in this build of
+  // liboqs; every caller dereferences the result on its next line.
+  if (kem_ptr == nullptr) {
+    throw std::runtime_error("ML-KEM: liboqs was built without this parameter "
+                             "set");
+  }
   return make_typed_unique(kem_ptr);
 }
 
@@ -291,7 +313,9 @@ static std::tuple<bytes, bytes>
 expand_secret_key(KEM::ID kem_id, const bytes& sk)
 {
   auto kem = get_oqs_kem(kem_id);
-  assert(sk.size() == kem->length_keypair_seed);
+  // A runtime check rather than an assert: a release build drops the assert
+  // and the seed is then read past its end.
+  ensure_size(sk.size(), kem->length_keypair_seed, "private key");
   auto expanded_sk = bytes(kem->length_secret_key);
   auto pk = bytes(kem->length_public_key);
   const auto rv = kem->keypair_derand(pk.data(), expanded_sk.data(), sk.data());
@@ -306,6 +330,7 @@ static std::pair<bytes, bytes>
 do_encap(KEM::ID kem_id, const bytes& pk_bytes)
 {
   auto kem = get_oqs_kem(kem_id);
+  ensure_size(pk_bytes.size(), kem->length_public_key, "public key");
   auto ct = bytes(kem->length_ciphertext);
   auto ss = bytes(kem->length_shared_secret);
   const auto rv = kem->encaps(ct.data(), ss.data(), pk_bytes.data());
@@ -320,6 +345,8 @@ static bytes
 do_decap(KEM::ID kem_id, const bytes& enc, const bytes& expanded_sk)
 {
   auto kem = get_oqs_kem(kem_id);
+  ensure_size(enc.size(), kem->length_ciphertext, "ciphertext");
+  ensure_size(expanded_sk.size(), kem->length_secret_key, "private key");
   auto ss = bytes(kem->length_shared_secret);
   const auto rv = kem->decaps(ss.data(), enc.data(), expanded_sk.data());
   if (rv != OQS_SUCCESS) {
@@ -375,6 +402,10 @@ MLKEM::serialize(const KEM::PublicKey& pk) const
 std::unique_ptr<KEM::PublicKey>
 MLKEM::deserialize(const bytes& enc) const
 {
+  // This is where a public key from the wire enters. Reject it here rather
+  // than at encapsulation, so that a malformed key is refused as soon as it
+  // is parsed and not only once something tries to use it.
+  ensure_size(enc.size(), pk_size, "public key");
   return std::make_unique<MLKEM::PublicKey>(enc);
 }
 
