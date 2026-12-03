@@ -176,9 +176,20 @@ struct TreeKEMPublicKey
 
   TreeSlice extract_slice(LeafIndex leaf) const;
   void implant_slice(const TreeSlice& slice);
+  // Select the ciphertext in `path` that `to` decrypts, and the node whose
+  // key does it. `joiner_locations` lists the leaves the commit adds; like
+  // encap() and decap(), this leaves them out of the count.
+  std::tuple<HPKECiphertext, NodeIndex> slice_path(
+    UpdatePath path,
+    LeafIndex from,
+    LeafIndex to,
+    const std::vector<LeafIndex>& joiner_locations) const;
   std::tuple<HPKECiphertext, NodeIndex> slice_path(UpdatePath path,
                                                    LeafIndex from,
-                                                   LeafIndex to) const;
+                                                   LeafIndex to) const
+  {
+    return slice_path(path, from, to, {});
+  }
 
   struct AncestorIndex
   {
