@@ -297,6 +297,125 @@ TEST_CASE_METHOD(TreeKEMTest, "TreeKEM encap/decap")
   REQUIRE(reconstructed.parent_hash_valid());
 }
 
+TEST_CASE_METHOD(TreeKEMTest, "TreeKEM slice_path skips the commit's joiners")
+{
+  // Issue #474. A committer encrypts each path secret to the resolution of
+  // the copath node less the members the commit itself adds, since a joiner
+  // gets the path secret through its path secret rather than the UpdatePath.
+  // encap() and decap() both remove those leaves before they index
+  // encrypted_path_secret. slice_path() did not, so it counted positions in
+  // the full resolution and handed back another member's ciphertext, or
+  // threw std::out_of_range once the index ran past the end.
+  auto group_id = from_ascii("group");
+  auto context = bytes{ 0x42 };
+
+  // A adds B, C, D and E, so that the leaves 0..4 are all populated. The
+  // tree is advanced by update(), which merges the committer's new leaf and
+  // path itself; the path encap() returns only carries the ciphertexts.
+  auto [init_priv_a, sig_priv_a, leaf_a] = new_leaf_node();
+  auto pub = TreeKEMPublicKey{ suite };
+  pub.add_leaf(leaf_a);
+  auto priv = TreeKEMPrivateKey::solo(suite, LeafIndex{ 0 }, init_priv_a);
+  auto sig_privs = std::vector<SignaturePrivateKey>{ sig_priv_a };
+
+  for (uint32_t i = 0; i < 4; i++) {
+    auto [init_priv, sig_priv, leaf] = new_leaf_node();
+    silence_unused(init_priv);
+    sig_privs.push_back(sig_priv);
+    pub.add_leaf(leaf);
+    pub.set_hash_all();
+    priv =
+      pub.update(LeafIndex{ 0 }, random_bytes(32), group_id, sig_privs[0], {});
+    silence_unused(pub.encap(priv, context, {}));
+  }
+
+  // E removes B. Only E's own path is refreshed, so the nodes above B stay
+  // blank and the resolution of the root's copath is the leaves 0, 2, 3, 4.
+  const auto e = LeafIndex{ 4 };
+  const auto b = LeafIndex{ 1 };
+  pub.blank_path(b);
+  pub.set_hash_all();
+  priv = pub.update(e, random_bytes(32), group_id, sig_privs[4], {});
+  silence_unused(pub.encap(priv, context, {}));
+
+  // E adds X, who takes B's old leaf. The path secret for the root is
+  // encrypted to that resolution without X: three ciphertexts.
+  const auto x = LeafIndex{ 1 };
+  auto [init_priv_x, sig_priv_x, leaf_x] = new_leaf_node();
+  silence_unused(init_priv_x);
+  silence_unused(sig_priv_x);
+  pub.add_leaf(leaf_x);
+  pub.set_hash_all();
+  priv = pub.update(e, random_bytes(32), group_id, sig_privs[4], {});
+  auto path = pub.encap(priv, context, { x });
+
+  // The tree is as the issue describes it. E's filtered direct path has a
+  // single level, whose copath resolves to the leaves 0, 1, 2 and 3. E adds
+  // X, who takes leaf 1, and the path secret for that level was encrypted to
+  // the other three. The resolution is thus one longer than the list of
+  // ciphertexts, and the two line up only up to X's position.
+  const auto fdp = pub.filtered_direct_path(NodeIndex(e));
+  REQUIRE(fdp.size() == 1);
+  const auto& [level, resolution] = fdp.at(0);
+  silence_unused(level);
+  REQUIRE(resolution == std::vector<NodeIndex>{ NodeIndex(LeafIndex{ 0 }),
+                                                NodeIndex(LeafIndex{ 1 }),
+                                                NodeIndex(LeafIndex{ 2 }),
+                                                NodeIndex(LeafIndex{ 3 }) });
+  REQUIRE(path.nodes.at(0).encrypted_path_secret.size() == 3);
+
+  // decap_coords() is the reference here: it is what State::handle() uses to
+  // find a member's ciphertext, and it takes the joiners into account. For
+  // leaf 2 and leaf 3, that index is one less than their position in the
+  // full resolution.
+  const auto coords_for = [&](LeafIndex to) {
+    return pub.decap_coords(to, e, { x });
+  };
+  REQUIRE(coords_for(LeafIndex{ 0 }).resolution_node_index == 0);
+  REQUIRE(coords_for(LeafIndex{ 2 }).resolution_node_index == 1);
+  REQUIRE(coords_for(LeafIndex{ 3 }).resolution_node_index == 2);
+
+  // slice_path() has to hand back the same ciphertext for each of them.
+  auto recipients = std::vector<LeafIndex>{};
+  for (uint32_t i : { 0u, 2u, 3u }) {
+    recipients.push_back(LeafIndex{ i });
+  }
+  for (const auto& to : recipients) {
+    CAPTURE(to.val);
+    const auto coords = coords_for(to);
+    const auto expected =
+      path.nodes.at(coords.ancestor_node_index)
+        .encrypted_path_secret.at(coords.resolution_node_index);
+
+    const auto [ciphertext, resolution_node] =
+      pub.slice_path(path, e, to, { x });
+    REQUIRE(resolution_node == coords.resolution_node);
+    REQUIRE(ciphertext == expected);
+  }
+
+  // A commit that adds no one has nothing to leave out, so the overload that
+  // takes no joiners has to keep working for the leaves it was written for.
+  priv = pub.update(e, random_bytes(32), group_id, sig_privs[4], {});
+  const auto plain_path = pub.encap(priv, context, {});
+  for (const auto& to : recipients) {
+    CAPTURE(to.val);
+    const auto coords = pub.decap_coords(to, e, {});
+    const auto expected =
+      plain_path.nodes.at(coords.ancestor_node_index)
+        .encrypted_path_secret.at(coords.resolution_node_index);
+
+    const auto [ciphertext, resolution_node] =
+      pub.slice_path(plain_path, e, to);
+    REQUIRE(resolution_node == coords.resolution_node);
+    REQUIRE(ciphertext == expected);
+  }
+
+  // A recipient that is in none of the resolutions has no ciphertext. That
+  // has always been a ProtocolError, and it stays one rather than becoming
+  // whatever the index lookup happens to throw.
+  REQUIRE_THROWS_AS(pub.slice_path(plain_path, e, e), ProtocolError);
+}
+
 TEST_CASE("TreeKEM Interop", "[.][all]")
 {
   for (auto suite : all_supported_cipher_suites) {

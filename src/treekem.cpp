@@ -699,31 +699,41 @@ TreeKEMPublicKey::implant_slice(const TreeSlice& slice)
 }
 
 std::tuple<HPKECiphertext, NodeIndex>
-TreeKEMPublicKey::slice_path(UpdatePath path,
-                             LeafIndex from,
-                             LeafIndex to) const
+TreeKEMPublicKey::slice_path(
+  UpdatePath path,
+  LeafIndex from,
+  LeafIndex to,
+  const std::vector<LeafIndex>& joiner_locations) const
 {
+  // The committer encrypts each path secret to the copath resolution less
+  // the members the commit adds, so the ciphertexts are indexed the same
+  // way. decap_coords() does that arithmetic, and is what the full client
+  // uses; asking it here keeps the two from drifting apart again (issue
+  // #474).
+  //
+  // decap_coords() presupposes that `to` is covered by one of the committer's
+  // copath resolutions, which State::handle() has already established when it
+  // calls there. A caller here has not, and an index past the end would
+  // otherwise surface as a length_error out of decap_coords() rather than as
+  // the error this method has always raised.
   const auto toi = NodeIndex(to);
   const auto fdp = filtered_direct_path(NodeIndex(from));
-
-  for (auto i = size_t(0); i < fdp.size(); i++) {
-    const auto& [dpi, res] = fdp.at(i);
-
-    if (!toi.is_below(dpi)) {
-      continue;
+  const auto covered = stdx::any_of(fdp, [&](const auto& level) {
+    const auto& [node, resolution] = level;
+    if (!toi.is_below(node)) {
+      return false;
     }
-
-    for (auto j = size_t(0); j < res.size(); j++) {
-      const auto resi = res.at(j);
-      if (!toi.is_below(resi)) {
-        continue;
-      }
-
-      return { path.nodes.at(i).encrypted_path_secret.at(j), resi };
-    }
+    return stdx::any_of(
+      resolution, [&](const auto& res_node) { return toi.is_below(res_node); });
+  });
+  if (!covered) {
+    throw ProtocolError("Decryption node not found");
   }
 
-  throw ProtocolError("Decryption node not found");
+  const auto coords = decap_coords(to, from, joiner_locations);
+  return { path.nodes.at(coords.ancestor_node_index)
+             .encrypted_path_secret.at(coords.resolution_node_index),
+           coords.resolution_node };
 }
 
 void
