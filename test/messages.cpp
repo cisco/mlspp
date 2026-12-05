@@ -167,3 +167,35 @@ TEST_CASE("Message Protection Interop")
     REQUIRE(tv.verify() == std::nullopt);
   }
 }
+
+TEST_CASE("KeyPackage extensions must be advertised in leaf capabilities (RFC 9420 Sec. 10)")
+{
+  const CipherSuite suite{ CipherSuite::ID::P256_AES128GCM_SHA256_P256 };
+  auto make_leaf = [&](const SignaturePrivateKey& sig) {
+    auto enc = HPKEPrivateKey::generate(suite);
+    return LeafNode{ suite,
+                     enc.public_key,
+                     sig.public_key,
+                     Credential::basic({}),
+                     Capabilities::create_default(),
+                     Lifetime::create_default(),
+                     {},
+                     sig };
+  };
+
+  for (int i = 0; i < 32; i++) {
+    auto sig = SignaturePrivateKey::generate(suite);
+    auto init = HPKEPrivateKey::generate(suite);
+    auto kp = KeyPackage{ suite, init.public_key, make_leaf(sig), {}, sig };
+    REQUIRE(kp.verify());
+  }
+
+  {
+    auto sig = SignaturePrivateKey::generate(suite);
+    auto init = HPKEPrivateKey::generate(suite);
+    ExtensionList bogus;
+    bogus.add(uint16_t(0xFF42), {});
+    auto kp = KeyPackage{ suite, init.public_key, make_leaf(sig), bogus, sig };
+    REQUIRE_FALSE(kp.verify());
+  }
+}
