@@ -380,7 +380,7 @@ KeyPackage::KeyPackage(CipherSuite suite_in,
   , leaf_node(std::move(leaf_node_in))
   , extensions(std::move(extensions_in))
 {
-  grease(extensions);
+  grease(extensions, leaf_node.capabilities);
   sign(sig_priv_in);
 }
 
@@ -419,6 +419,12 @@ KeyPackage::verify() const
         tls_signature_scheme(cipher_suite.sig().id)) {
       throw std::runtime_error("Signature algorithm invalid");
     }
+  }
+
+  // RFC 9420 Sec. 10: every extension in the KeyPackage must be advertised in
+  // the LeafNode's capabilities.
+  if (!leaf_node.verify_extension_support(extensions)) {
+    return false;
   }
 
   return leaf_node.signature_key.verify(

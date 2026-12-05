@@ -19,6 +19,12 @@ grease([[maybe_unused]] ExtensionList& extensions)
 {
 }
 
+void
+grease([[maybe_unused]] ExtensionList& extensions,
+       [[maybe_unused]] const Capabilities& capabilities)
+{
+}
+
 #else
 
 // Randomness parmeters:
@@ -116,6 +122,42 @@ grease(ExtensionList& extensions)
   auto& ext = extensions.extensions;
   const auto count = std::max(size_t(1), rand_int(ext.size() >> log_p_grease));
   for (const auto ext_type : grease_sample(count)) {
+    const auto where = static_cast<ptrdiff_t>(rand_int(ext.size()));
+    auto ext_data = random_bytes(rand_int(max_grease_ext_size));
+    ext.insert(std::begin(ext) + where, { ext_type, std::move(ext_data) });
+  }
+}
+
+void
+grease(ExtensionList& extensions, const Capabilities& capabilities)
+{
+  // RFC 9420 Sec. 10 requires every extension in a KeyPackage or LeafNode to be
+  // listed in the LeafNode's capabilities. GREASE only with extension types the
+  // capabilities already advertise, so the result stays a subset of them.
+  std::vector<uint16_t> advertised;
+  for (const auto type : capabilities.extensions) {
+    if (grease_value(type)) {
+      advertised.push_back(type);
+    }
+  }
+  if (advertised.empty()) {
+    return;
+  }
+
+  auto& ext = extensions.extensions;
+  const auto want = std::max(size_t(1), rand_int(ext.size() >> log_p_grease));
+  const auto count = std::min(want, advertised.size());
+
+  std::set<size_t> chosen;
+  while (chosen.size() < count) {
+    chosen.insert(rand_int(advertised.size() - 1));
+  }
+
+  for (const auto idx : chosen) {
+    const auto ext_type = advertised[idx];
+    if (extensions.has(ext_type)) {
+      continue;
+    }
     const auto where = static_cast<ptrdiff_t>(rand_int(ext.size()));
     auto ext_data = random_bytes(rand_int(max_grease_ext_size));
     ext.insert(std::begin(ext) + where, { ext_type, std::move(ext_data) });
